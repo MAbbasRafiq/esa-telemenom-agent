@@ -9,7 +9,7 @@ One conda env: `esa-agent` (Python). Frontend needs Node.js (also installable in
 ## Layout
 
 ```text
-esa-telemanom-agent/
+esa-telemenom-agent/
   knowledge/     ← RAG corpus
   model/         ← lab weights + contract
   rag/           ← FAISS build + retrieve
@@ -42,7 +42,8 @@ esa-telemanom-agent/
 
 ```bash
 conda activate esa-agent
-cd ~/ESA_ADB/esa-telemanom-agent
+git clone https://github.com/MAbbasRafiq/esa-telemenom-agent.git
+cd esa-telemenom-agent
 pip install -r requirements.txt
 cp .env.example .env   # set GROQ_API_KEY=...
 ```
@@ -79,7 +80,7 @@ From the **project root** (not `agent/`):
 
 ```bash
 conda activate esa-agent
-cd ~/ESA_ADB/esa-telemanom-agent
+cd esa-telemenom-agent
 uvicorn api.main:app --reload --host 127.0.0.1 --port 8100
 ```
 
@@ -110,12 +111,12 @@ Needs **two terminals**: API + Vite.
 ```bash
 # Terminal 1 — FastAPI
 conda activate esa-agent
-cd ~/ESA_ADB/esa-telemanom-agent
+cd esa-telemenom-agent
 uvicorn api.main:app --reload --host 127.0.0.1 --port 8100
 
 # Terminal 2 — React (Node required)
 conda activate esa-agent   # if node was installed into this env
-cd ~/ESA_ADB/esa-telemanom-agent/frontend
+cd esa-telemenom-agent/frontend
 npm install
 npm run dev
 ```
@@ -236,7 +237,7 @@ pure Python. Nothing here calls the LLM.
 
 ```bash
 conda activate esa-agent
-cd ~/ESA_ADB/esa-telemanom-agent
+cd esa-telemenom-agent
 pip install -r requirements.txt
 python -m rag.build_index   # if index missing
 pytest tests/ -q
