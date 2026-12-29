@@ -1,11 +1,10 @@
-"""LangGraph multi-agent entry: Router → Knowledge | Score | Compare.
+"""LangGraph multi-agent entry: Router → Knowledge | Monitor → Verifier.
 
 SQLite checkpointing keeps chat memory per thread_id across restarts.
 Public entry: run_graph_agent(...) → same dict shape as llm.run_agent().
 """
 from __future__ import annotations
 
-import json
 import time
 from typing import Any, Optional
 
@@ -58,6 +57,8 @@ def _get_graph(model_override: Optional[str] = None):
         base_url=base_url,
         model=model_name,
         temperature=0,
+        # Groq free tier allows ~8k tokens a minute: wait and retry instead of failing.
+        max_retries=6,
     )
     _GRAPH = build_multi_agent_graph(llm, checkpointer=get_checkpointer())
     _GRAPH_MODEL_KEY = key
@@ -165,18 +166,6 @@ def delete_thread(thread_id: str) -> None:
         pass
 
 
-def _reused_alarms(tool_steps: list[dict]) -> Optional[bool]:
-    """Did a scoring tool reuse alarms.csv instead of running Telemanom?"""
-    scoring = [
-        step
-        for step in tool_steps
-        if step.get("tool") in ("score_telemetry", "compare_alarms_to_labels")
-    ]
-    if not scoring:
-        return None
-    return any("reus" in (step.get("observation") or "").lower() for step in scoring)
-
-
 def _final_answer_from_messages(messages: list[Any]) -> str:
     """Last AI text content with no pending tool calls."""
     for msg in reversed(messages):
@@ -199,21 +188,12 @@ def run_graph_agent(
     thread_id: str,
     k: int = 5,
     model: Optional[str] = None,
-    csv_hint: Optional[str] = None,
-    default_max_rows: int = 3000,
-    default_skip_rows: int = 0,
 ) -> dict:
     """Run one user turn on the multi-agent graph with checkpointed history.
 
     Returns dict: provider, model, tool_steps, final_answer, thread_id, routed_to
     """
-    SESSION_STORE.upsert(
-        thread_id,
-        csv_path=csv_hint,
-        max_rows=default_max_rows,
-        skip_rows=default_skip_rows,
-        title=question,
-    )
+    SESSION_STORE.upsert(thread_id, title=question)
 
     graph, provider, model_name = _get_graph(model)
 
@@ -263,7 +243,6 @@ def run_graph_agent(
             duration_ms=int((time.monotonic() - started) * 1000),
             provider=provider,
             model=model_name,
-            max_rows=default_max_rows,
             error=f"{type(exc).__name__}: {exc}",
         )
         raise
@@ -272,18 +251,6 @@ def run_graph_agent(
         ACTIVE_K.reset(token_k)
 
     report_progress("Finishing answer…")
-
-    try:
-        from tools import _scoring_meta_path
-
-        meta_path = _scoring_meta_path()
-        if meta_path.is_file():
-            SESSION_STORE.upsert(
-                thread_id,
-                scoring_meta=json.loads(meta_path.read_text(encoding="utf-8")),
-            )
-    except Exception:
-        pass
 
     tool_steps = _extract_tool_steps(messages)
     final_answer = _final_answer_from_messages(messages)
@@ -296,8 +263,6 @@ def run_graph_agent(
         duration_ms=int((time.monotonic() - started) * 1000),
         provider=provider,
         model=model_name,
-        max_rows=default_max_rows,
-        reused_alarms=_reused_alarms(tool_steps),
         unverified=unverified,
         answer_chars=len(final_answer),
     )

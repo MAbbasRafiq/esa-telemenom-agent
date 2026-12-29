@@ -3,14 +3,23 @@
 
 Routes:
   GET  /health
-  GET  /samples
   GET  /sessions             → past chats (sidebar list)
   GET  /sessions/{thread_id} → one chat replayed from checkpoints
   DEL  /sessions/{thread_id} → forget a chat
-  POST /agent/run            → sync JSON (CLI-style)
-  POST /agent/run-upload     → sync multipart (compat)
-  POST /agent/jobs           → async multipart (UI): returns job_id immediately
+  POST /agent/run            → sync JSON (curl / scripts)
+  POST /agent/jobs           → async JSON (UI): returns job_id immediately
   GET  /agent/jobs/{job_id}  → poll status + result
+  GET  /monitor/status       → live monitor phase, mission clock, ongoing event
+  POST /monitor/control      → start | pause | resume | speed | jump
+  GET  /monitor/events       → detected events (time / channel / subsystem filters)
+  GET  /monitor/events/{id}  → one event with its per-channel segments
+  GET  /monitor/coverage     → mission-time periods the monitor watched
+  GET  /monitor/digests      → daily digests (one per mission midnight)
+  GET  /knowledge/docs       → knowledge-base documents; POST uploads one, DELETE removes one
+  GET  /knowledge/status     → RAG index state
+
+The live monitor starts with the API (ESA_MONITOR_AUTOSTART=0 to disable).
+Telemetry is never uploaded: the assistant answers from the monitor's events.
 
 How to run:
 
@@ -25,7 +34,7 @@ import traceback
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 # ---------------------------------------------------------------------------
@@ -35,7 +44,6 @@ from fastapi.middleware.cors import CORSMiddleware
 API_DIR = Path(__file__).resolve().parent
 ROOT = API_DIR.parent
 AGENT_DIR = ROOT / "agent"
-UPLOADS_DIR = ROOT / "uploads"
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -43,18 +51,16 @@ if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
 import config  # noqa: E402, F401
-from config import MAX_UI_SCORE_ROWS  # noqa: E402
 from llm import run_agent  # noqa: E402
 from session import SESSION_STORE  # noqa: E402
 
-from api.csv_guards import (  # noqa: E402
-    clamp_score_rows,
-    save_upload_checked,
-    validate_existing_csv_rows,
-)
+from api.evaluation_routes import router as evaluation_router  # noqa: E402
 from api.jobs import get_job, submit_agent_job  # noqa: E402
-from api.samples_catalog import list_available_samples, resolve_sample_path  # noqa: E402
+from api.knowledge_routes import router as knowledge_router  # noqa: E402
+from api.monitor_routes import router as monitor_router  # noqa: E402
+from api.monitor_routes import start_monitor_if_configured, stop_monitor  # noqa: E402
 from api.schemas import (  # noqa: E402
+    AgentJobRequest,
     AgentRunRequest,
     AgentRunResponse,
     JobAccepted,
@@ -68,10 +74,10 @@ from api.schemas import (  # noqa: E402
 app = FastAPI(
     title="ESA Telemanom Agent API",
     description=(
-        "LangGraph multi-agent (Router → Knowledge/Score/Compare) with "
-        "durable sessions (SQLite) and async jobs."
+        "Live anomaly monitor plus a LangGraph multi-agent assistant "
+        "(Router → Knowledge/Monitor → Verifier) with durable sessions."
     ),
-    version="0.5.0",
+    version="0.6.0",
 )
 
 ALLOWED_ORIGINS = [
@@ -88,6 +94,24 @@ app.add_middleware(
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+
+app.include_router(monitor_router)
+app.include_router(knowledge_router)
+app.include_router(evaluation_router)
+
+
+@app.on_event("startup")
+def _start_monitor() -> None:
+    start_monitor_if_configured()
+    # Re-index knowledge documents if any were added / changed since the last build.
+    from rag import kb
+
+    kb.ensure_fresh()
+
+
+@app.on_event("shutdown")
+def _stop_monitor() -> None:
+    stop_monitor()
 
 
 # ---------------------------------------------------------------------------
@@ -117,69 +141,12 @@ def _result_to_response(result: dict) -> AgentRunResponse:
     )
 
 
-def _resolve_csv_and_thread(
-    *,
-    file: Optional[UploadFile],
-    sample_id: Optional[str],
-    thread_id: Optional[str],
-) -> tuple[Optional[str], str]:
-    """Pick CSV path + ensure a thread_id (reuse prior CSV on follow-ups)."""
-    tid = (thread_id or "").strip() or SESSION_STORE.new_thread_id()
-    csv_path: Optional[str] = None
-
-    if file is not None and file.filename:
-        saved = save_upload_checked(file, UPLOADS_DIR)
-        csv_path = str(saved)
-    elif sample_id:
-        sample_id = sample_id.strip()
-        if sample_id:
-            try:
-                csv_path = str(resolve_sample_path(sample_id))
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-    else:
-        prior = SESSION_STORE.get(tid)
-        csv_path = prior.csv_path
-
-    validate_existing_csv_rows(csv_path)
-
-    SESSION_STORE.upsert(
-        tid,
-        csv_path=csv_path,
-        max_rows=MAX_UI_SCORE_ROWS,
-        skip_rows=0,
-    )
-    return csv_path, tid
-
-
-def _call_agent(
-    question: str,
-    csv_path: Optional[str],
-    max_rows: int,
-    skip_rows: int,
-    k: int = 5,
-    thread_id: Optional[str] = None,
-) -> AgentRunResponse:
+def _call_agent(question: str, k: int = 5, thread_id: Optional[str] = None,
+                model: Optional[str] = None) -> AgentRunResponse:
     """Run the agent synchronously and map errors to HTTPException."""
     tid = (thread_id or "").strip() or SESSION_STORE.new_thread_id()
-    max_rows = clamp_score_rows(max_rows, ui=False) or max_rows
-    SESSION_STORE.upsert(
-        tid,
-        csv_path=csv_path,
-        max_rows=max_rows,
-        skip_rows=skip_rows,
-    )
     try:
-        result = run_agent(
-            question,
-            k=k,
-            model=None,
-            csv_hint=csv_path,
-            default_max_rows=max_rows,
-            default_skip_rows=skip_rows,
-            thread_id=tid,
-        )
-        return _result_to_response(result)
+        return _result_to_response(run_agent(question, k=k, model=model, thread_id=tid))
     except SystemExit as exc:
         raise HTTPException(
             status_code=503,
@@ -205,17 +172,10 @@ def health() -> dict:
     return {"status": "ok", "service": "esa-telemanom-agent-api"}
 
 
-@app.get("/samples")
-def samples() -> dict:
-    """List prepared sample files with analyst-friendly titles."""
-    return {"samples": list_available_samples()}
-
-
 def _session_info(session) -> SessionInfo:
     return SessionInfo(
         thread_id=session.thread_id,
         title=session.title,
-        csv_path=session.csv_path,
         created_at=session.created_at,
         updated_at=session.updated_at,
     )
@@ -265,73 +225,23 @@ def session_delete(thread_id: str) -> dict:
 
 @app.post("/agent/run", response_model=AgentRunResponse)
 def agent_run(body: AgentRunRequest) -> AgentRunResponse:
-    """JSON entrypoint (path-based, sync). Kept for curl / advanced clients."""
+    """JSON entrypoint (sync). For curl / scripts; the UI uses /agent/jobs."""
     question = body.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Please enter a question.")
 
-    return _call_agent(
-        question=question,
-        csv_path=body.csv_path,
-        max_rows=body.max_rows,
-        skip_rows=body.skip_rows,
-        k=body.k,
-        thread_id=body.thread_id,
-    )
-
-
-@app.post("/agent/run-upload", response_model=AgentRunResponse)
-async def agent_run_upload(
-    question: str = Form(..., description="User question"),
-    file: Optional[UploadFile] = File(None),
-    sample_id: Optional[str] = Form(None),
-    thread_id: Optional[str] = Form(None),
-) -> AgentRunResponse:
-    """Sync multipart entrypoint (compat). Prefer POST /agent/jobs for the UI."""
-    question = question.strip()
-    if not question:
-        raise HTTPException(status_code=400, detail="Please enter a question.")
-
-    csv_path, tid = _resolve_csv_and_thread(
-        file=file,
-        sample_id=sample_id,
-        thread_id=thread_id,
-    )
-    return _call_agent(
-        question=question,
-        csv_path=csv_path,
-        max_rows=MAX_UI_SCORE_ROWS,
-        skip_rows=0,
-        k=5,
-        thread_id=tid,
-    )
+    return _call_agent(question, k=body.k, thread_id=body.thread_id, model=body.model)
 
 
 @app.post("/agent/jobs", response_model=JobAccepted)
-async def agent_job_start(
-    question: str = Form(..., description="User question"),
-    file: Optional[UploadFile] = File(None),
-    sample_id: Optional[str] = Form(None),
-    thread_id: Optional[str] = Form(None),
-) -> JobAccepted:
+def agent_job_start(body: AgentJobRequest) -> JobAccepted:
     """Queue an agent run and return immediately (UI uses this + poll)."""
-    question = question.strip()
+    question = body.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Please enter a question.")
 
-    csv_path, tid = _resolve_csv_and_thread(
-        file=file,
-        sample_id=sample_id,
-        thread_id=thread_id,
-    )
-    job = submit_agent_job(
-        question=question,
-        thread_id=tid,
-        csv_path=csv_path,
-        max_rows=MAX_UI_SCORE_ROWS,
-        skip_rows=0,
-        k=5,
-    )
+    tid = (body.thread_id or "").strip() or SESSION_STORE.new_thread_id()
+    job = submit_agent_job(question=question, thread_id=tid, k=5)
     return JobAccepted(
         job_id=job.job_id,
         thread_id=job.thread_id,

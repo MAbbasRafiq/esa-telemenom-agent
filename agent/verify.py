@@ -126,6 +126,13 @@ def _matches(value: float, decimals: int, candidates: Sequence[float]) -> bool:
     return False
 
 
+def _verbatim(token: str, text: str) -> bool:
+    """`token` occurs in `text` and is not part of a longer number there."""
+    if not token:
+        return False
+    return re.search(r"(?<![\d.,])" + re.escape(token) + r"(?![\d]|[.,]\d)", text) is not None
+
+
 def unsupported_numbers(answer: str, observations: Sequence[str]) -> list[str]:
     """Numbers in `answer` that no tool observation supports.
 
@@ -154,8 +161,9 @@ def unsupported_numbers(answer: str, observations: Sequence[str]) -> list[str]:
         if value in (0.0, 1.0, -1.0):
             continue
 
-        # Verbatim hit covers identifiers, dates and exact quotes.
-        if token in joined or token.rstrip("%") in joined:
+        # Verbatim hit covers identifiers, dates and exact quotes — as a whole
+        # number, so "7" is not "found" inside "19:47".
+        if _verbatim(token, joined) or _verbatim(token.rstrip("%"), joined):
             continue
 
         prefix = answer[max(0, match.start() - 2) : match.start()]

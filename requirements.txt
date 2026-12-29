@@ -36,3 +36,5 @@ portion  # ESAScores (ESA-ADB / TimeEval metrics)
 
 # Regression tests (tool contracts — no LLM required)
 pytest>=7.0.0
+# Optional: PDF documents in the Knowledge Base
+# pypdf

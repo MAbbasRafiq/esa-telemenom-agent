@@ -1,6 +1,6 @@
 /**
  * ChatGPT-style left rail: brand, new chat, past chats, session turns,
- * attach status, quick asks.
+ * quick asks.
  */
 import type { ReactNode } from "react";
 import { SLASH_COMMANDS } from "../slashCommands";
@@ -10,14 +10,12 @@ type SidebarProps = {
   turns: { question: string }[];
   sessions: SessionInfo[];
   activeThreadId: string | null;
-  uploadedFileName: string | null;
   open: boolean;
   onClose: () => void;
   onNewChat: () => void;
   onSelectTurn: (index: number) => void;
   onSelectSession: (threadId: string) => void;
   onDeleteSession: (threadId: string) => void;
-  onClearFile: () => void;
   onQuickAsk: (question: string) => void;
 };
 
@@ -49,14 +47,12 @@ export default function Sidebar({
   turns,
   sessions,
   activeThreadId,
-  uploadedFileName,
   open,
   onClose,
   onNewChat,
   onSelectTurn,
   onSelectSession,
   onDeleteSession,
-  onClearFile,
   onQuickAsk,
 }: SidebarProps) {
   return (
@@ -191,30 +187,6 @@ export default function Sidebar({
           </ul>
         </div>
 
-        <div className="shrink-0 border-t border-[var(--color-line)]/70 px-3 py-3">
-          <SectionLabel>Attached</SectionLabel>
-          {uploadedFileName ? (
-            <div className="mt-2 flex items-start justify-between gap-2 px-1">
-              <p
-                className="min-w-0 truncate text-xs text-[var(--color-ink)]"
-                title={uploadedFileName}
-              >
-                📎 {uploadedFileName}
-              </p>
-              <button
-                type="button"
-                onClick={onClearFile}
-                className="shrink-0 text-[11px] text-[var(--color-ink-muted)] underline-offset-2 hover:text-[var(--color-danger)] hover:underline"
-              >
-                Clear
-              </button>
-            </div>
-          ) : (
-            <p className="mt-2 px-1 text-xs text-[var(--color-ink-muted)]">
-              No CSV attached
-            </p>
-          )}
-        </div>
       </aside>
     </>
   );

@@ -1,13 +1,12 @@
 /**
  * HTTP helpers for the FastAPI backend.
  *
- * UI uses startAgentJob() + getAgentJob() (async; scoring can take a minute).
+ * UI uses startAgentJob() + getAgentJob() (async, with live progress steps).
  */
 import type {
   AgentRunResponse,
   JobAccepted,
   JobStatus,
-  SampleInfo,
   SessionDetail,
   SessionInfo,
 } from "./types";
@@ -52,16 +51,6 @@ export async function checkHealth(): Promise<boolean> {
   }
 }
 
-/** GET /samples — prepared demo windows with friendly titles. */
-export async function fetchSamples(): Promise<SampleInfo[]> {
-  const response = await fetch(`${getApiBase()}/samples`);
-  if (!response.ok) {
-    return [];
-  }
-  const data = (await response.json()) as { samples?: SampleInfo[] };
-  return data.samples ?? [];
-}
-
 /** GET /sessions — past chats for the sidebar (newest first). */
 export async function fetchSessions(): Promise<SessionInfo[]> {
   try {
@@ -92,37 +81,15 @@ export async function deleteSession(threadId: string): Promise<void> {
   await fetch(`${getApiBase()}/sessions/${threadId}`, { method: "DELETE" });
 }
 
-function buildUploadForm(options: {
-  question: string;
-  file?: File | null;
-  sampleId?: string | null;
-  threadId?: string | null;
-}): FormData {
-  const form = new FormData();
-  form.append("question", options.question);
-
-  if (options.file) {
-    form.append("file", options.file);
-  } else if (options.sampleId) {
-    form.append("sample_id", options.sampleId);
-  }
-
-  if (options.threadId) {
-    form.append("thread_id", options.threadId);
-  }
-  return form;
-}
-
 /** POST /agent/jobs — queue a run; returns job_id immediately. */
 export async function startAgentJob(options: {
   question: string;
-  file?: File | null;
-  sampleId?: string | null;
   threadId?: string | null;
 }): Promise<JobAccepted> {
   const response = await fetch(`${getApiBase()}/agent/jobs`, {
     method: "POST",
-    body: buildUploadForm(options),
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ question: options.question, thread_id: options.threadId || null }),
   });
 
   if (!response.ok) {
@@ -146,8 +113,6 @@ export async function getAgentJob(jobId: string): Promise<JobStatus> {
  */
 export async function runAgentJob(options: {
   question: string;
-  file?: File | null;
-  sampleId?: string | null;
   threadId?: string | null;
   onStatus?: (message: string) => void;
   onProgressSteps?: (steps: string[]) => void;
@@ -196,6 +161,51 @@ export async function runAgentJob(options: {
   }
 
   throw new Error(
-    `Timed out while: ${lastStatus}. Try a smaller CSV window, or send again.`,
+    `Timed out while: ${lastStatus}. Please send the question again.`,
   );
+}
+
+// --- Knowledge base (documents for RAG; telemetry is never uploaded) -------
+
+export type KbDocument = {
+  name: string;
+  title: string;
+  kind: "builtin" | "uploaded";
+  size: number;
+  modified: number;
+  chunks: number | null;
+  error: string | null;
+  indexed: boolean;
+};
+
+export type KbStatus = {
+  state: "ready" | "building" | "error" | "missing";
+  error: string | null;
+  n_chunks: number | null;
+  built_at: number | null;
+  uploads_enabled: boolean;
+  pdf_supported: boolean;
+  max_upload_bytes: number;
+};
+
+/** GET /knowledge/docs — documents plus index status. */
+export async function fetchKbDocs(): Promise<{ documents: KbDocument[]; status: KbStatus }> {
+  const response = await fetch(`${getApiBase()}/knowledge/docs`);
+  if (!response.ok) throw new Error(await readErrorMessage(response));
+  return (await response.json()) as { documents: KbDocument[]; status: KbStatus };
+}
+
+/** POST /knowledge/docs — add a PDF / TXT / Markdown document. */
+export async function uploadKbDoc(file: File): Promise<{ name: string; chunks: number }> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await fetch(`${getApiBase()}/knowledge/docs`, { method: "POST", body: form });
+  if (!response.ok) throw new Error(await readErrorMessage(response));
+  return (await response.json()) as { name: string; chunks: number };
+}
+
+/** DELETE /knowledge/docs/{name} — remove an uploaded document. */
+export async function deleteKbDoc(name: string): Promise<void> {
+  const response = await fetch(`${getApiBase()}/knowledge/docs/${encodeURIComponent(name)}`, { method: "DELETE" });
+  if (!response.ok) throw new Error(await readErrorMessage(response));
 }

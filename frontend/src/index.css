@@ -35,3 +35,23 @@ body {
   color: var(--color-ink);
   background: var(--color-surface);
 }
+
+/* A newly detected event slides in and glows briefly in the anomaly list */
+@keyframes monitor-fresh {
+  0% {
+    transform: translateX(16px);
+    opacity: 0;
+    background: #fef3c7;
+  }
+  15% {
+    transform: none;
+    opacity: 1;
+    background: #fef3c7;
+  }
+  100% {
+    background: transparent;
+  }
+}
+.monitor-fresh {
+  animation: monitor-fresh 6s ease-out;
+}

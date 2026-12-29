@@ -16,7 +16,7 @@ export type AgentRunResponse = {
   final_answer: string;
   /** LangGraph session id — reuse on follow-up asks */
   thread_id?: string | null;
-  /** Multi-agent route: knowledge | score | compare */
+  /** Multi-agent route: knowledge | monitor */
   routed_to?: string | null;
   /** Numbers in the answer that no tool output backs */
   unverified_claims?: string[];
@@ -46,7 +46,6 @@ export type JobStatus = {
 export type SessionInfo = {
   thread_id: string;
   title?: string | null;
-  csv_path?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
 };
@@ -60,13 +59,4 @@ export type SessionTurn = {
 
 export type SessionDetail = SessionInfo & {
   turns: SessionTurn[];
-};
-
-/** One prepared sample from GET /samples (analyst-friendly fields only). */
-export type SampleInfo = {
-  id: string;
-  title: string;
-  description: string;
-  filename: string;
-  exists?: boolean;
 };

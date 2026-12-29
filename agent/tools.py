@@ -101,8 +101,9 @@ def tool_retrieve_knowledge(query: str, k: int = 5) -> str:
 
     blocks = []
     for i, (score, chunk) in enumerate(hits, 1):
+        where = f", {chunk['where']}" if chunk.get("where") else ""
         blocks.append(
-            f"[{i}] score={score:.3f} source={chunk['source']} id={chunk['id']}\n"
+            f"[{i}] score={score:.3f} source=\"{chunk['source']}\"{where}\n"
             f"{chunk['text']}"
         )
     return "\n\n".join(blocks)

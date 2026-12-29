@@ -100,9 +100,6 @@ def submit_agent_job(
     *,
     question: str,
     thread_id: str,
-    csv_path: Optional[str],
-    max_rows: int,
-    skip_rows: int,
     k: int = 5,
 ) -> AgentJob:
     """Enqueue an agent run; returns immediately with status=queued."""
@@ -124,9 +121,6 @@ def submit_agent_job(
         job_id,
         question,
         thread_id,
-        csv_path,
-        max_rows,
-        skip_rows,
         k,
     )
     return job
@@ -136,9 +130,6 @@ def _run_job(
     job_id: str,
     question: str,
     thread_id: str,
-    csv_path: Optional[str],
-    max_rows: int,
-    skip_rows: int,
     k: int,
 ) -> None:
     job = get_job(job_id)
@@ -162,9 +153,6 @@ def _run_job(
             question,
             k=k,
             model=None,
-            csv_hint=csv_path,
-            default_max_rows=max_rows,
-            default_skip_rows=skip_rows,
             thread_id=thread_id,
         )
         job.result = result

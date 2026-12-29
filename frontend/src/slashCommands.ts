@@ -1,6 +1,6 @@
 /**
  * Slash shortcuts for the question box.
- * Type "/" to open a menu of sample questions (analyst-friendly labels).
+ * Type "/" to open a menu of ready-made questions (analyst-friendly labels).
  */
 export type SlashCommand = {
   /** Short id */
@@ -15,6 +15,30 @@ export type SlashCommand = {
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   {
+    id: "today",
+    slash: "today",
+    label: "Anomalies today",
+    question: "How many anomalies were detected today, and at what times?",
+  },
+  {
+    id: "now",
+    slash: "now",
+    label: "What is happening now",
+    question: "What is happening right now? Is anything abnormal?",
+  },
+  {
+    id: "yesterday",
+    slash: "yesterday",
+    label: "Yesterday's summary",
+    question: "Give me a summary of yesterday.",
+  },
+  {
+    id: "serious",
+    slash: "serious",
+    label: "Serious anomalies, last 3 days",
+    question: "Were there any medium or high severity anomalies in the last 72 hours?",
+  },
+  {
     id: "window",
     slash: "window",
     label: "Look-back window size",
@@ -26,20 +50,6 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     label: "Input and target channels",
     question:
       "How many input and target channels does the model use?",
-  },
-  {
-    id: "anomalies",
-    slash: "anomalies",
-    label: "Check for anomalies",
-    question:
-      "Score the attached telemetry and summarize which channels show alarms.",
-  },
-  {
-    id: "compare",
-    slash: "compare",
-    label: "Compare to known events",
-    question:
-      "Score the attached telemetry and compare alarms to ground-truth labels. Summarize how well detections match known events.",
   },
 ];
 

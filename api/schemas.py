@@ -18,9 +18,8 @@ class AgentRunRequest(BaseModel):
       question          → positional CLI argument
       k                 → -k
       model             → --model
-      csv_path          → --csv
-      max_rows          → --max-rows
-      skip_rows         → --skip-rows
+
+    Telemetry is not sent here: the assistant reads the live monitor's events.
     """
 
     # The user question (required). Example: "What is the window size?"
@@ -44,31 +43,18 @@ class AgentRunRequest(BaseModel):
         description="Optional LLM model override (e.g. a Groq model id)",
     )
 
-    # Optional path to a telemetry CSV. Used as the default for score/compare tools.
-    csv_path: Optional[str] = Field(
-        default=None,
-        description="Default telemetry CSV path for score_telemetry / compare tools",
-    )
-
-    # How many rows to read from the CSV when scoring (keeps runs fast).
-    max_rows: int = Field(
-        default=3000,
-        ge=1,
-        description="Max rows to score from the CSV slice",
-    )
-
-    # How many rows to skip from the start of the CSV before scoring.
-    skip_rows: int = Field(
-        default=0,
-        ge=0,
-        description="Rows to skip from the start of the CSV",
-    )
-
     # LangGraph thread id — same id keeps chat/tool memory across asks.
     thread_id: Optional[str] = Field(
         default=None,
         description="Optional session thread id (returned by the API; reuse for follow-ups)",
     )
+
+
+class AgentJobRequest(BaseModel):
+    """JSON body for POST /agent/jobs (the UI's async ask)."""
+
+    question: str = Field(..., min_length=1, description="Natural language question")
+    thread_id: Optional[str] = Field(default=None, description="Reuse for follow-ups")
 
 
 class ToolStep(BaseModel):
@@ -80,7 +66,7 @@ class ToolStep(BaseModel):
     # Arguments the LLM passed to that tool (JSON object)
     args: dict[str, Any]
 
-    # Raw string the tool returned (may be long for score/compare)
+    # Raw string the tool returned
     observation: str
 
 
@@ -101,7 +87,7 @@ class AgentRunResponse(BaseModel):
     )
     routed_to: Optional[str] = Field(
         default=None,
-        description="Multi-agent route: knowledge | score | compare",
+        description="Multi-agent route: knowledge | monitor",
     )
     unverified_claims: list[str] = Field(
         default_factory=list,
@@ -114,7 +100,6 @@ class SessionInfo(BaseModel):
 
     thread_id: str
     title: Optional[str] = None
-    csv_path: Optional[str] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
 
@@ -154,3 +139,17 @@ class JobStatusResponse(BaseModel):
     updated_at: str
     result: Optional[AgentRunResponse] = None
     error: Optional[str] = None
+
+
+class MonitorControl(BaseModel):
+    """POST /monitor/control — steer the simulated live stream.
+
+    action: "start" | "pause" | "resume" | "speed" | "jump"
+      speed        → multiple of real time (1 = real time, 2880 = a mission-day
+                     per 30 s); null with action "speed" means as fast as possible
+      mission_time → with "jump": ISO date/time to continue from
+    """
+
+    action: str = Field(..., description="start | pause | resume | speed | jump")
+    speed: Optional[float] = Field(default=None, description="Multiple of real time; null = maximum")
+    mission_time: Optional[str] = Field(default=None, description="ISO mission time for 'jump'")

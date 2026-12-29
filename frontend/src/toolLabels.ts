@@ -10,13 +10,29 @@ const LABELS: Record<string, { title: string; detail: string }> = {
     title: "Looked up system facts",
     detail: "Searched the project knowledge base for an answer.",
   },
-  score_telemetry: {
-    title: "Ran anomaly detection",
-    detail: "Scored the selected telemetry window with the Telemanom model.",
+  lookup_channels: {
+    title: "Looked up the channel table",
+    detail: "Read which channels belong to which subsystem and which are monitored.",
   },
-  compare_alarms_to_labels: {
-    title: "Compared detections to known events",
-    detail: "Checked model alarms against ground-truth labels on the same window.",
+  lookup_anomaly_types: {
+    title: "Looked up the anomaly catalogue",
+    detail: "Read ESA's catalogue of annotated anomaly types.",
+  },
+  query_anomalies: {
+    title: "Counted detected anomalies",
+    detail: "Read the live monitor's event log for the requested period.",
+  },
+  explain_event: {
+    title: "Opened an anomaly event",
+    detail: "Read the event's times, severity and the channels involved.",
+  },
+  system_status: {
+    title: "Checked the current status",
+    detail: "Read the monitor's state, the ongoing event and the last 24 hours.",
+  },
+  daily_summary: {
+    title: "Summarised a mission day",
+    detail: "Counted the day's anomalies by severity, subsystem and channel.",
   },
 };
 

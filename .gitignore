@@ -2,6 +2,8 @@
 .pptx_venv/
 rag/.venv/
 rag/index/
+# Large third-party PDFs (the ESA-ADB paper); Markdown docs are tracked.
+knowledge/docs/*.pdf
 agent/out/
 agent/out/scoring_meta.json
 uploads/
