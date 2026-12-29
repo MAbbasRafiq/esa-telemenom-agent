@@ -1,57 +1,86 @@
-# Tool contracts (single-agent)
+# Tool contracts
 
-Stable input/output rules for the three tools in `agent/tools.py`.  
-Keep these fixed before adding multi-agent routing.
+Stable input/output rules for the assistant's tools. All tools return a
+**plain string** (the LLM observation). Numbers in the final answer are
+checked against these strings by the verifier (`agent/verify.py`).
 
-All tools return a **plain string** (for the LLM observation).  
-Failures always start with `Error:` so callers can detect them easily.
+| Specialist | Tools |
+|------------|-------|
+| `knowledge` | `retrieve_knowledge`, `lookup_channels`, `lookup_anomaly_types` |
+| `monitor` | `query_anomalies`, `explain_event`, `system_status`, `daily_summary` |
+
+Telemetry is never uploaded: monitor tools read the live monitor's event
+database (`data/monitor.sqlite`, via `monitor/access.py`).
 
 ---
 
-## 1. `retrieve_knowledge`
+## `retrieve_knowledge` (`agent/tools.py`)
 
 | | |
 |--|--|
-| **Purpose** | Search FAISS over `knowledge/` |
+| **Purpose** | Search the knowledge-base documents (FAISS, MiniLM embeddings) |
+| **Corpus** | `knowledge/model_card.txt`, lab results summary, `knowledge/docs/*` (built-in), `data/kb_uploads/*` (uploaded on the Knowledge Base page) |
 | **Inputs** | `query` (str), `k` (int, default 5, clamped to 1–8) |
-| **Success** | Ranked text blocks with score, source, id |
+| **Success** | Ranked blocks: `[1] score=0.731 source="<document title>", section "<heading>"` (or `page N`) then the passage |
 | **Empty** | `"No chunks found."` |
-| **Does not** | Call Telemanom or write files |
+| **Answer rule** | The knowledge specialist ends with `Source:` and the document name(s) |
+
+## `lookup_channels` / `lookup_anomaly_types` (`agent/lookup_tools.py`)
+
+Exact table lookups, not RAG (a similarity search cannot list every channel of a subsystem).
+
+| Tool | Inputs | Output |
+|------|--------|--------|
+| `lookup_channels` | `channel`, `subsystem`, `targets_only` (all optional) | Matching rows of `channels.csv` with a count of monitored targets; no arguments = per-subsystem counts |
+| `lookup_anomaly_types` | `anomaly_id`, `anomaly_class`, `category` (all optional) | Rows of `anomaly_types.csv`; no arguments = counts by category, dimensionality, locality, length |
 
 ---
 
-## 2. `score_telemetry`
+## Monitor tools (`agent/monitor_tools.py`)
+
+Every monitor tool output starts with the **mission time** it used
+(`Mission time now: 2010-06-22 19:47 (Tuesday)…`). All times are mission time.
+
+### `query_anomalies`
 
 | | |
 |--|--|
-| **Purpose** | Run Telemanom on a telemetry CSV slice; short alarm-channel summary |
-| **Inputs** | `csv_path` (required), `max_rows` (default 3000), `skip_rows` (default 0), `threshold` (default true) |
-| **Success** | Starts with `Scored OK.` — writes `agent/out/scores.csv`, `alarms.csv`, and `scoring_meta.json` |
-| **Reuse** | If `scoring_meta.json` already matches this CSV/slice and `alarms.csv` exists → **reuse** (no Telemanom). Message includes `Scored OK (reused previous run…)` |
-| **Failure** | Starts with `Error:` (missing CSV, missing model, runtime error) |
-| **Side effects** | On a fresh run, overwrites previous `agent/out/` artifacts for this project |
+| **Purpose** | Exact counts and lists of detected events |
+| **Period** (one of) | `day` (`today`, `yesterday`, `N days ago`, `YYYY-MM-DD`) · `start` / `end` (`YYYY-MM-DD HH:MM`) · `last_hours` · none = everything monitored |
+| **Filters** | `channel` (`17`, `Ch 17`, `channel_17`), `subsystem` (`6`, `subsystem_6`), `min_severity` (`low` / `medium` / `high`) |
+| **Counting rule** | Events are counted by **start time** inside the period, so daily counts add up. Events already running when the period began are listed separately. |
+| **Coverage** | States how much of the period was monitored; says `NONE of this period` instead of "no anomalies" for unwatched time |
+| **Future** | Periods past the mission clock are cut at it; a period that starts in the future is refused |
+| **Output** | Count by severity, per-day counts for multi-day periods, Markdown table of up to 25 events |
 
----
-
-## 3. `compare_alarms_to_labels`
+### `explain_event`
 
 | | |
 |--|--|
-| **Purpose** | Compare alarms to ground-truth labels (+ ESAScores) |
-| **Inputs** | `csv_path` (required), `max_rows`, `skip_rows`, `re_score` (default false) |
-| **Success** | Text report with ESAScores + simple interval overlap |
-| **Scoring rule** | Scores only when alarms are missing or the CSV/slice differs from `scoring_meta.json`. Same slice already scored → **reuse** (no second Telemanom pass). |
-| **Empty slice** | No labelled event in the scored window → report says ESAScores were **not computed** and precision/recall are undefined (interval overlap still shown). Never a bare `AssertionError`. |
-| **Failure** | Starts with `Error:` |
+| **Inputs** | `event_id` (int) |
+| **Output** | Times, duration, status, severity with the rule that set it, subsystems, peak score, per-channel alarm periods, previous / next event |
+| **Missing** | `Event #N does not exist…` (e.g. removed by a backward jump) |
 
-**Agent usage rule:** call **one** of `score_telemetry` or `compare_alarms_to_labels` per turn — never both.  
-For “score and compare”, call `compare_alarms_to_labels` once.
+### `system_status`
+
+| | |
+|--|--|
+| **Inputs** | none |
+| **Output** | Monitor phase and replay speed, overall state (nominal / minor deviation / anomaly in progress), ongoing events, last 24 h counts, monitored period |
+
+### `daily_summary`
+
+| | |
+|--|--|
+| **Inputs** | `day` (default `today`) |
+| **Output** | Counts by severity, previous day for comparison, first / last, longest, widest, total anomalous time, subsystems and channels most involved, event table |
+| **Shared numbers** | Uses `monitor.digest.day_stats`, the same function as the on-screen daily digest |
 
 ---
 
-## Dispatch
+## Offline lab tools (not used by the assistant)
 
-`dispatch_tool(name, args, default_k)` is the only switch the LLM loop uses.  
-Unknown `name` → `"Unknown tool: …"`.
-
-Tool names in `TOOLS_SPEC` must match the names handled in `dispatch_tool`.
+`tool_score_telemetry` and `tool_compare_alarms_to_labels` in `agent/tools.py`
+still score a CSV slice and compare it with ESA labels. They are kept for the
+offline lab path and its tests (and the future Evaluation view); the
+assistant no longer exposes them.

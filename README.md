@@ -1,7 +1,8 @@
 # ESA Telemanom Agent
 
-LangGraph **multi-agent** over **RAG** + **Telemanom scoring** + **ESAScores compare**.  
-Router → Knowledge / Score / Compare → Verifier. CLI + **FastAPI** + **React** UI.  
+**Live anomaly monitor** (Telemanom on a replayed telemetry stream) plus a LangGraph
+**multi-agent assistant**: Router → Knowledge (RAG) / Monitor (event database) →
+Verifier. CLI + **FastAPI** + **React** UI.  
 One conda env: `esa-agent` (Python). Frontend needs Node.js (also installable into
 `esa-agent` via conda-forge).
 
@@ -13,12 +14,17 @@ esa-telemanom-agent/
   model/         ← lab weights + contract
   rag/           ← FAISS build + retrieve
   scoring/       ← Telemanom infer + ESAScores
-  agent/         ← CLI + LangGraph multi-agent (3 tools)
+  monitor/       ← live monitor: replay, online Telemanom, events, digests, SQLite
+  evaluation/    ← Evaluation view: monitor events vs ESA labels (only place labels are read)
+  knowledge/docs ← built-in knowledge-base documents (explainer, operator guide, paper)
+  agent/         ← CLI + LangGraph multi-agent
     config.py    ← paths + .env
-    tools.py     ← retrieve / score / compare (contracts)
+    tools.py     ← retrieve_knowledge (+ offline score/compare lab tools)
+    lookup_tools.py  ← lookup_channels / lookup_anomaly_types (exact tables)
+    monitor_tools.py ← query_anomalies / explain_event / system_status / daily_summary
     lc_tools.py  ← LangChain wrappers + observation trim
-    session.py   ← per-thread CSV / defaults / chat titles
-    multi_agent.py ← Router → Knowledge | Score | Compare → Verifier
+    session.py   ← chat titles
+    multi_agent.py ← Router → Knowledge | Monitor → Verifier (mission clock in prompts)
     verify.py    ← numeric grounding check (no LLM)
     runlog.py    ← one JSON line per turn (data/runs.jsonl)
     graph.py     ← compiled graph + SQLite checkpointer
@@ -36,14 +42,14 @@ esa-telemanom-agent/
 
 ```bash
 conda activate esa-agent
-cd ~/esa-telemenom-agent
+cd ~/ESA_ADB/esa-telemanom-agent
 pip install -r requirements.txt
 cp .env.example .env   # set GROQ_API_KEY=...
 ```
 
 Prefer Python 3.9–3.11 so TensorFlow can load lab `model.h5`.
 
-Build the FAISS index once (or after changing `knowledge/`):
+Build the FAISS index once (the API also rebuilds it by itself when documents change):
 
 ```bash
 python -m rag.build_index
@@ -63,13 +69,9 @@ cd agent
 # Facts from knowledge/
 python agent.py "What is the window size?"
 
-# Score + compare to ground truth
-python agent.py "Score the slice and compare alarms to ground-truth labels. Summarize." \
-  --csv ../../data/preprocessed/multivariate/ESA-Mission1-semi-supervised/84_months.test.csv \
-  --skip-rows 33064 --max-rows 3000
+# What the live monitor detected (reads data/monitor.sqlite)
+python agent.py "How many anomalies were detected yesterday, and when?"
 ```
-
-Outputs (scores / alarms) go to `agent/out/`.
 
 ## FastAPI (HTTP)
 
@@ -77,7 +79,7 @@ From the **project root** (not `agent/`):
 
 ```bash
 conda activate esa-agent
-cd ~/esa-telemenom-agent
+cd ~/ESA_ADB/esa-telemanom-agent
 uvicorn api.main:app --reload --host 127.0.0.1 --port 8100
 ```
 
@@ -108,41 +110,76 @@ Needs **two terminals**: API + Vite.
 ```bash
 # Terminal 1 — FastAPI
 conda activate esa-agent
-cd ~/esa-telemenom-agent
+cd ~/ESA_ADB/esa-telemanom-agent
 uvicorn api.main:app --reload --host 127.0.0.1 --port 8100
 
 # Terminal 2 — React (Node required)
 conda activate esa-agent   # if node was installed into this env
-cd ~/esa-telemenom-agent/frontend
+cd ~/ESA_ADB/esa-telemanom-agent/frontend
 npm install
 npm run dev
 ```
 
-Open http://127.0.0.1:5180 — the UI queues work on `POST /agent/jobs`.
+Open http://127.0.0.1:5180. Four screens, with the monitor status bar always on top:
 
-Analyst UI: question + **CSV upload** (or prepared samples under `samples/`).  
-No ports, paths, or `skip_rows` on screen. Original `84_months.test.csv` is untouched.
-
-The left rail lists past **Chats** (`GET /sessions`); clicking one replays it from
-the checkpointer and keeps writing to that same `thread_id`, and `×` forgets it
-(`DELETE /sessions/{id}`). Answers show the route badge and, when the verifier
-flags something, an "unverified figures" note.
+- **Live monitor** (default): overall status (nominal / minor deviation / anomaly),
+  mission clock, replay controls (pause, speed, jump to date), one tile per
+  subsystem, a live telemetry plot with detected anomalies shaded, and the
+  anomaly list on the right, pushed live from `GET /monitor/stream`. Click an
+  event (in the list or the plot) to see it with 3 hours either side.
+- **Knowledge base**: the documents the assistant can quote, with upload (PDF / TXT /
+  Markdown) and removal of uploaded ones.
+- **Evaluation** (analysts): the monitor's detections vs ESA ground-truth labels over the
+  watched mission time: detected / missed / false alarms, event-wise confusion matrix,
+  comparison with the offline lab run, and a timeline. The only screen that uses labels
+  (`GET /evaluation`; see docs/LIVE_MONITORING.md).
+- Alerts: a notification and chime when a medium/high event opens (🔔 in the header), and
+  a daily digest after each mission midnight ("Daily digests" tab on the monitor).
+- **Assistant**: the chat. Telemetry is never uploaded; the assistant answers
+  from the live monitor's events ("how many anomalies today, and when?",
+  "summary of yesterday", "tell me about event #183") in mission time.
+  Suggested questions on the empty screen; type `/` for more. The left rail lists past **Chats** (`GET /sessions`); clicking
+  one replays it and keeps writing to that `thread_id`, `×` forgets it.
 
 Optional: `frontend/.env` with `VITE_API_BASE` if the API is not on port 8100.
+
+## Live monitor
+
+The API also runs a **live monitor**: it replays the Mission1 test file as a
+continuous stream, scores each row with the lab model as it arrives, groups
+alarms into events and stores them in `data/monitor.sqlite`. No upload needed.
+
+- `GET /monitor/status` — phase, mission clock, speed, ongoing event
+- `POST /monitor/control` — `start` / `pause` / `resume` / `speed` / `jump`
+- `GET /monitor/events?start=…&end=…` — events and exact totals (also by channel, subsystem, severity)
+- `GET /monitor/coverage` — which mission periods were actually watched
+- `GET /monitor/stream` — server-sent events: status, subsystem tiles, changed events (the dashboard)
+- `GET /monitor/telemetry`, `/monitor/health`, `/monitor/channels` — plot data, tiles, channel list
+
+Streaming detection gives the same anomalies as the offline lab code
+(`tests/test_monitor_threshold.py`). Design, speed and settings:
+[`docs/LIVE_MONITORING.md`](docs/LIVE_MONITORING.md). Set
+`ESA_MONITOR_AUTOSTART=0` to keep it off.
 
 ## Tools
 
 | Tool | Uses | Owned by |
 |------|------|----------|
-| `retrieve_knowledge` | FAISS + `knowledge/` | `knowledge` agent |
-| `score_telemetry` | `model/` + `scoring/` | `score` agent |
-| `compare_alarms_to_labels` | alarms vs `is_anomaly_*` (+ ESAScores) | `compare` agent |
+| `retrieve_knowledge` | FAISS over the knowledge-base documents (cites its source) | `knowledge` agent |
+| `lookup_channels` | `channels.csv`, exact | `knowledge` agent |
+| `lookup_anomaly_types` | `anomaly_types.csv`, exact | `knowledge` agent |
+| `query_anomalies` | event DB: counts / lists by day, time range, last N hours, channel, subsystem, severity | `monitor` agent |
+| `explain_event` | event DB: one event with per-channel periods | `monitor` agent |
+| `system_status` | monitor state, ongoing event, last 24 h | `monitor` agent |
+| `daily_summary` | event DB: one mission day | `monitor` agent |
 
-Each specialist holds exactly one tool, so a single turn can never run Telemanom
-twice. Contracts: `docs/TOOL_CONTRACTS.md`.
+Counts come from SQL over the event database, never from RAG. Each monitor
+tool states the mission time it used, the period it understood ("today" =
+the mission day, not the wall clock) and how much of it was monitored.
+Contracts: `docs/TOOL_CONTRACTS.md`.
 
 **Runtime:** LangGraph multi-agent (`agent/graph.py`) with **SQLite** checkpointing
-under `data/langgraph_checkpoints.sqlite`, plus CSV hints and chat titles in
+under `data/langgraph_checkpoints.sqlite`, plus chat titles in
 `data/sessions.json`. Pass / reuse `thread_id` so follow-ups keep memory across
 API restarts (same machine).
 
@@ -151,20 +188,15 @@ API restarts (same machine).
 checkpointer, so it works without an API key), `DELETE /sessions/{id}` drops the
 session and its history. A chat is titled by its first question.
 
-**Async jobs (UI):** `POST /agent/jobs` queues a run; poll `GET /agent/jobs/{id}`.
-Scoring no longer blocks the HTTP request. Sync `POST /agent/run-upload` remains
-for curl. Set `ESA_AGENT_LEGACY=1` for the old DIY loop (no thread history).
+**Async jobs (UI):** `POST /agent/jobs` with JSON `{question, thread_id}` queues a
+run; poll `GET /agent/jobs/{id}` for progress steps. `POST /agent/run` is the
+sync version for curl. Finished jobs are purged after ~1 h / max 100 kept.
 
-**Real-data guards:** UI uploads capped at ~50 MB / 20k rows (env:
-`ESA_MAX_UPLOAD_BYTES`, `ESA_MAX_UI_SCORE_ROWS`). Tool `max_rows` clamped to 50k
-(`ESA_MAX_TOOL_SCORE_ROWS`). Finished jobs purged after ~1h / max 100 kept.
-
-**Multi-agent:** `Router` picks one specialist per turn —
-`knowledge` (RAG), `score` (`score_telemetry` only), or `compare`
-(`compare_alarms_to_labels` only). Response includes `routed_to`, shown as a
-badge in the UI. Tool calls pin `csv_path` / `max_rows` / `skip_rows` to the
-thread session, so a later compare reuses the alarms a prior score wrote.
-Routing is covered by `tests/test_routing.py` (no LLM needed).
+**Multi-agent:** `Router` picks one specialist per turn — `knowledge` (RAG) or
+`monitor` (event database). Questions with a day, a time, "today" or an event
+number go to `monitor`. A keyword fallback (`heuristic_route`) covers router
+failures; it is tested in `tests/test_routing.py` (no LLM needed). Every
+specialist prompt carries the current mission time.
 
 **Answer check:** a `verifier` node runs after every specialist
 (`agent/verify.py`, pure Python — no extra LLM call), in two passes:
@@ -172,23 +204,16 @@ Routing is covered by `tests/test_routing.py` (no LLM needed).
 1. **Label check** — `EW_precision = 0.40` in the answer must equal what the tool
    printed for that name, so recall reported as precision is caught
    (`0.40 (tool says 0.68125)`).
-2. **Value check** — any remaining number must appear somewhere in this turn's
-   tool output.
+2. **Value check** — any remaining number must appear in this turn's tool
+   output as a whole number ("7 anomalies" is not backed by "19:47").
 
 Flags come back as `unverified_claims` and the UI marks them under the answer.
 Rounding (`0.681250` → `0.68`), percentages (`68%`) and metric names
 (`AFF_F_0.50`) are accepted; a stale observation from an earlier turn is not.
 
 **Run log:** every turn appends one JSON line to `data/runs.jsonl` — route, tools,
-`duration_ms`, `max_rows`, whether alarms were reused, unverified count, and any
-error. Rotated at 5 MB (`ESA_RUNLOG_MAX_BYTES`); read it with
-`runlog.read_turns()`. This is how "why was that slow / wrong" gets answered
-without guessing.
-
-**Empty slices:** if no labelled event overlaps the scored window,
-`compute_esa_scores` raises `NoLabeledEventsInWindow` and `compare` explains
-that precision/recall are undefined for that slice instead of returning a bare
-`AssertionError`.
+`duration_ms`, unverified count, and any error. Rotated at 5 MB
+(`ESA_RUNLOG_MAX_BYTES`); read it with `runlog.read_turns()`.
 
 ## Tests (regression)
 
@@ -201,7 +226,9 @@ pure Python. Nothing here calls the LLM.
 | `test_retrieve.py` | FAISS retrieval |
 | `test_tool_contracts.py` | tool I/O shapes |
 | `test_score_compare.py` | scoring + alarms reuse |
-| `test_routing.py` | router keywords + one-tool-per-specialist |
+| `test_routing.py` | router keywords, tool sets, mission clock in prompts |
+| `test_monitor_tools.py` | assistant tools: periods, filters, coverage, verifier |
+| `test_phase4.py` | daily digests, document chunking, upload → reindex → retrieve, lookups |
 | `test_verify.py` | label mismatches + unsupported numbers |
 | `test_esa_metrics_guard.py` | empty-slice message |
 | `test_runlog.py` | `data/runs.jsonl` lines + rotation |
@@ -209,7 +236,7 @@ pure Python. Nothing here calls the LLM.
 
 ```bash
 conda activate esa-agent
-cd ~/esa-telemenom-agent
+cd ~/ESA_ADB/esa-telemanom-agent
 pip install -r requirements.txt
 python -m rag.build_index   # if index missing
 pytest tests/ -q
